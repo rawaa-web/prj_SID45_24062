@@ -5,7 +5,7 @@
    "id": "0539c017-2fd7-41cd-ba7f-7bd8cff4f5e4",
    "metadata": {},
    "source": [
-    "## Part 4 — Streaming Processing with Spark Structured Streaming\n",
+    "Part 4 — Streaming Processing with Spark Structured Streaming\n",
     "\n",
     "The fourth part of the project focuses on processing the incoming data stream using Spark Structured Streaming. The objective is to analyze match events in real time and compute meaningful statistics as new data arrives.\n",
     "\n",
@@ -18,59 +18,10 @@
   },
   {
    "cell_type": "code",
-   "execution_count": 20,
-   "id": "47d5dd4b-d789-4535-968a-c4f3f4c09aa9",
-   "metadata": {},
-   "outputs": [
-    {
-     "name": "stdout",
-     "output_type": "stream",
-     "text": [
-      "25cdb187-9003-429f-97e3-6198c0903ef4 | Processing new data\n",
-      "a7151255-b1b7-4737-b9f7-cb74e19bdf0c | Processing new data\n",
-      "705e213d-4b38-40a7-ba2e-4c644c7c5ef4 | Processing new data\n",
-      " goals_by_team: 0 fichier(s)\n",
-      " points_table: 0 fichier(s)\n",
-      " high_scoring_matches: 0 fichier(s)\n"
-     ]
-    }
-   ],
-   "source": [
-    "# Statut\n",
-    "for q in spark.streams.active:\n",
-    "    print(q.id, \"|\", q.status[\"message\"])\n",
-    "\n",
-    "# Fichiers\n",
-    "import os\n",
-    "for name in [\"goals_by_team\", \"points_table\", \"high_scoring_matches\"]:\n",
-    "    files = [f for r,d,fs in os.walk(f\"/workspace/data/output/{name}\") for f in fs if f.endswith(\".parquet\")]\n",
-    "    print(f\" {name}: {len(files)} fichier(s)\")"
-   ]
-  },
-  {
-   "cell_type": "code",
-   "execution_count": 21,
+   "execution_count": null,
    "id": "5adfb214-0fca-48f6-976a-4c8e3e8e3589",
    "metadata": {},
-   "outputs": [
-    {
-     "name": "stdout",
-     "output_type": "stream",
-     "text": [
-      " Queries arrêtées\n",
-      " Dossiers prêts\n",
-      " Stream Kafka parsé\n",
-      " Analysis 1 prête\n",
-      " Analysis 2 prête\n",
-      " Analysis 3 prête\n",
-      "\n",
-      "3 queries démarrées\n",
-      "   Output     → /workspace/data/output/\n",
-      "   Checkpoint → /home/jovyan/checkpoints/\n",
-      " Attends 40s puis vérifie les fichiers\n"
-     ]
-    }
-   ],
+   "outputs": [],
    "source": [
     "import shutil, os\n",
     "from pyspark.sql import SparkSession\n",
@@ -83,8 +34,8 @@
     "\n",
     "KAFKA_BOOTSTRAP  = \"kafka:9092\"\n",
     "KAFKA_TOPIC      = \"football_matches\"\n",
-    "OUTPUT_DIR       = \"/workspace/data/output\"\n",
-    "CHECKPOINT_DIR   = \"/home/jovyan/checkpoints\"\n",
+    "OUTPUT_DIR       = \"/workspace/data/outputs\"\n",
+    "CHECKPOINT_DIR   = \"/workspace/data/checkpoints\"\n",
     "TRIGGER_INTERVAL = \"30 seconds\"\n",
     "\n",
     "shutil.rmtree(CHECKPOINT_DIR, ignore_errors=True)\n",
@@ -209,8 +160,166 @@
   },
   {
    "cell_type": "code",
-   "execution_count": null,
+   "execution_count": 3,
+   "id": "7d0662af-80fe-4dd1-a43f-55eba582c50c",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql import SparkSession\n",
+    "\n",
+    "spark = SparkSession.builder \\\n",
+    "    .appName(\"FootballStreaming\") \\\n",
+    "    .getOrCreate()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 4,
    "id": "e3201438-6573-4176-81a1-653819dcf7a7",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "df_stream = spark.readStream \\\n",
+    "    .format(\"kafka\") \\\n",
+    "    .option(\"kafka.bootstrap.servers\", \"kafka:9092\") \\\n",
+    "    .option(\"subscribe\", \"football_topic\") \\\n",
+    "    .load()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 5,
+   "id": "621f872a-940d-413d-8d6d-03350b97778b",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql.functions import from_json, col\n",
+    "from pyspark.sql.types import *\n",
+    "\n",
+    "schema = StructType([\n",
+    "    StructField(\"home_team\", StringType()),\n",
+    "    StructField(\"away_team\", StringType()),\n",
+    "    StructField(\"home_goals\", IntegerType()),\n",
+    "    StructField(\"away_goals\", IntegerType()),\n",
+    "    StructField(\"timestamp\", TimestampType())\n",
+    "])\n",
+    "\n",
+    "df_parsed = df_stream.selectExpr(\"CAST(value AS STRING)\") \\\n",
+    "    .select(from_json(col(\"value\"), schema).alias(\"data\")) \\\n",
+    "    .select(\"data.*\")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 6,
+   "id": "9e6ba92d-0aba-4880-a742-e70c48868d1f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql.functions import when\n",
+    "\n",
+    "df_clean = df_parsed.withColumn(\n",
+    "    \"result\",\n",
+    "    when(col(\"home_goals\") > col(\"away_goals\"), \"home_win\")\n",
+    "    .when(col(\"home_goals\") < col(\"away_goals\"), \"away_win\")\n",
+    "    .otherwise(\"draw\")\n",
+    ")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 7,
+   "id": "7a12d346-dfa8-40c1-9811-ded396099b32",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql.functions import when\n",
+    "\n",
+    "df_clean = df_parsed.withColumn(\n",
+    "    \"result\",\n",
+    "    when(col(\"home_goals\") > col(\"away_goals\"), \"home_win\")\n",
+    "    .when(col(\"home_goals\") < col(\"away_goals\"), \"away_win\")\n",
+    "    .otherwise(\"draw\")\n",
+    ")"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 8,
+   "id": "d679aec2-ae44-47cf-aee2-080e74eb1e79",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "agg_results = df_clean.groupBy(\"result\").count()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 9,
+   "id": "56597815-a98f-438d-98a1-6f4aaffeac8d",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql.functions import sum\n",
+    "\n",
+    "agg_goals = df_clean.groupBy(\"home_team\") \\\n",
+    "    .agg(sum(\"home_goals\").alias(\"total_goals\"))"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 10,
+   "id": "f993e1fc-a5d3-4a46-ac50-77607cb5b911",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from pyspark.sql.functions import window\n",
+    "\n",
+    "windowed = df_clean \\\n",
+    "    .withWatermark(\"timestamp\", \"10 minutes\") \\\n",
+    "    .groupBy(\n",
+    "        window(col(\"timestamp\"), \"5 minutes\"),\n",
+    "        col(\"result\")\n",
+    "    ).count()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": 11,
+   "id": "36d01ec2-1010-4d9b-a516-2d5dfdce1c8a",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "query = windowed.writeStream \\\n",
+    "    .outputMode(\"append\") \\\n",
+    "    .format(\"parquet\") \\\n",
+    "    .option(\"path\", \"/workspace/data/stream_output\") \\\n",
+    "    .option(\"checkpointLocation\", \"/workspace/data/checkpoint\") \\\n",
+    "    .start()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "7fe4dd94-e71e-49e8-8375-1ec74922e31e",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "query.awaitTermination()"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "00846601-cd1f-49a2-ba76-e3b2b6a1b559",
+   "metadata": {},
+   "outputs": [],
+   "source": []
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "113e0398-27d3-4304-8fda-024f1d064498",
    "metadata": {},
    "outputs": [],
    "source": []
